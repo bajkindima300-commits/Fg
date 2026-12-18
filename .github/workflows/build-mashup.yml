@@ -10,16 +10,22 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
       - name: Checkout audio files
         uses: actions/checkout@v4
 
-      - name: Set up compatible Python
+      - name: Set up Python 3.12
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: pip
+
+      - name: Verify Python runtime
+        run: |
+          python --version
+          python -c "import sys; assert sys.version_info[:2] == (3, 12), sys.version"
+          python -c "import audioop; print('audioop available')"
 
       - name: Install audio tools
         run: |
@@ -69,6 +75,7 @@ jobs:
           PY
           python /tmp/mix.py
           ffprobe -v error -show_entries format=duration,size -of default=noprint_wrappers=1 output/dj-mashup.mp3
+          test -s output/dj-mashup.mp3
 
       - name: Upload finished mix
         uses: actions/upload-artifact@v4
