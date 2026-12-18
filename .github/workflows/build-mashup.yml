@@ -51,19 +51,17 @@ jobs:
               ("Новогодняя — финал", "diskoteka-avarija-novogodnjaja.mp3"),
           ]
           CLIP_MS = 30_000
-          FADE_MS = 4_000
+          # Each transition has its own overlap, all within the requested 3–8 s.
+          TRANSITIONS_MS = [5000, 6000, 4000, 7000]
 
           def find_repeated_section(path):
-              # Find the most recurrent 30-second musical phrase. This usually
-              # locates a chorus/refrain without changing the source tempo.
+              # Find a recurring 30-second harmonic phrase as a chorus candidate.
               y, sr = librosa.load(path, sr=11025, mono=True)
               duration = len(y) / sr
               if duration <= 30:
                   return 0.0
               hop = 512
               chroma = librosa.feature.chroma_stft(y=y, sr=sr, hop_length=hop)
-              # One harmonic-profile sample per second keeps comparisons robust
-              # and inexpensive, while retaining the phrase's chord movement.
               frames_per_second = sr / hop
               step = max(1, round(frames_per_second))
               features = chroma[:, ::step].T
@@ -81,8 +79,6 @@ jobs:
               matrix = np.stack(vectors)
               scores = matrix @ matrix.T
               np.fill_diagonal(scores, 0)
-              # Ignore near-identical overlapping windows; reward sections
-              # that recur at a meaningful distance in the song.
               for i, a in enumerate(candidates):
                   for j, b in enumerate(candidates):
                       if abs(a - b) < 25:
@@ -92,7 +88,7 @@ jobs:
               second = int(np.argmax(scores[best]))
               start_sec = float(candidates[best])
               repeat_sec = float(candidates[second])
-              print(f"  detected repeated phrase: {start_sec:.0f}s (match {repeat_sec:.0f}s, similarity {best_score:.3f})")
+              print(f"  repeated phrase candidate: {start_sec:.0f}s (similar section {repeat_sec:.0f}s, score {best_score:.3f})")
               return start_sec
 
           segments = []
@@ -104,9 +100,8 @@ jobs:
                   raise SystemExit(f"{label}: source is shorter than 30 seconds")
               start = find_repeated_section(path)
               start_ms = min(int(start * 1000), len(audio) - CLIP_MS)
-              # Beat-snap the cut point to the nearest detected beat (no tempo change).
               y, sr = librosa.load(path, sr=11025, mono=True, offset=max(0, start - 2), duration=6)
-              tempo, beat_frames = librosa.beat.beat_track(y=y, sr=sr)
+              _, beat_frames = librosa.beat.beat_track(y=y, sr=sr)
               beat_times = librosa.frames_to_time(beat_frames, sr=sr)
               if len(beat_times):
                   local = start - max(0, start - 2)
@@ -119,8 +114,10 @@ jobs:
               segments.append(clip)
 
           mix = segments[0]
-          for clip in segments[1:]:
-              mix = mix.append(clip, crossfade=FADE_MS)
+          for index, clip in enumerate(segments[1:]):
+              overlap = TRANSITIONS_MS[index]
+              mix = mix.append(clip, crossfade=overlap)
+              print(f"Transition {index+1}: {overlap/1000:.1f}s")
           mix = mix.fade_in(250).fade_out(1200)
           mix.export("output/dj-mashup-short.mp3", format="mp3", bitrate="320k")
           print(f"Final duration: {len(mix)/1000:.1f} seconds")
