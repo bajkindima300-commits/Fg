@@ -96,7 +96,10 @@ jobs:
               # then snap to the closest preceding beat to preserve the phrase.
               from faster_whisper import WhisperModel
               model = WhisperModel("small", device="cpu", compute_type="int8")
-              segments, _ = model.transcribe(str(vocal_path), language="ru", beam_size=3, vad_filter=True, word_timestamps=True)
+              # Decode with librosa and pass 16 kHz samples directly; this avoids
+              # PyAV container API incompatibilities on hosted runners.
+              vocal_audio, _ = librosa.load(str(vocal_path), sr=16000, mono=True)
+              segments, _ = model.transcribe(vocal_audio, language="ru", beam_size=3, vad_filter=True, word_timestamps=True)
               target_words = ["девочка", "ты", "просто", "космос"]
               timed_words = []
               for segment in segments:
