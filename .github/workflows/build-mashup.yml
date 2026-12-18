@@ -1,6 +1,8 @@
 name: Build DJ mashup
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -19,7 +21,7 @@ jobs:
           sudo apt-get install -y ffmpeg python3-pip
           python3 -m pip install --break-system-packages pydub
 
-      - name: Verify all five source slots
+      - name: Verify all source files
         run: |
           test -s 'diskoteka-avarija-novogodnjaja.mp3'
           test -s 'tatu-nas-ne-dogonjat.mp3'
@@ -50,7 +52,6 @@ jobs:
               audio = AudioSegment.from_file(path).set_channels(2).set_frame_rate(44100)
               tracks.append(audio)
 
-          # Crossfades only; no time-stretch or BPM conversion.
           mix = tracks[0]
           for audio in tracks[1:]:
               overlap = min(8000, len(mix)//4, len(audio)//4)
