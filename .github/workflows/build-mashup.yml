@@ -19,56 +19,48 @@ jobs:
           sudo apt-get install -y ffmpeg python3-pip
           python3 -m pip install --break-system-packages pydub
 
-      - name: Download tracks already in this repository
+      - name: Verify all five source slots
         run: |
-          mkdir -p tracks output
-          curl -L --fail 'https://raw.githubusercontent.com/bajkindima300-commits/Fg/main/tatu-nas-ne-dogonjat.mp3' -o tracks/02-tatu.mp3
-          curl -L --fail 'https://raw.githubusercontent.com/bajkindima300-commits/Fg/main/ruki-vverkh-kroshka-moya_(tuthit.org).mp3' -o tracks/04-ruki.mp3
+          test -s 'diskoteka-avarija-novogodnjaja.mp3'
+          test -s 'tatu-nas-ne-dogonjat.mp3'
+          test -s 'VILLIAN, madk1d — ДИНАСТИЯ (hitmos.fm) (1). (www.lightaudio.ru).m4a'
+          test -s 'ruki-vverkh-kroshka-moya_(tuthit.org).mp3'
 
-      - name: Check tracks that must be added
+      - name: Assemble mashup without tempo changes
         run: |
-          missing=0
-          for f in novogodnyaya.mp3 dinastiya.mp3; do
-            if [ ! -f "$f" ]; then
-              echo "::error::Missing $f. Upload it to the repository root, then run this workflow again."
-              missing=1
-            fi
-          done
-          [ "$missing" -eq 0 ]
-
-      - name: Assemble mashup without changing BPM
-        run: |
+          mkdir -p output
           cat > /tmp/mix.py <<'PY'
           from pydub import AudioSegment
           from pathlib import Path
 
+          newyear = "diskoteka-avarija-novogodnjaja.mp3"
+          dynasty = "VILLIAN, madk1d — ДИНАСТИЯ (hitmos.fm) (1). (www.lightaudio.ru).m4a"
           files = [
-              ("novogodnyaya.mp3", "Новогодняя — открытие"),
-              ("tracks/02-tatu.mp3", "Нас не догонят"),
-              ("dinastiya.mp3", "Династия"),
-              ("tracks/04-ruki.mp3", "Крошка моя"),
-              ("novogodnyaya.mp3", "Новогодняя — финал"),
+              newyear,
+              "tatu-nas-ne-dogonjat.mp3",
+              dynasty,
+              "ruki-vverkh-kroshka-moya_(tuthit.org).mp3",
+              newyear,
           ]
-          tracks = []
-          for path, label in files:
-              p = Path(path)
-              if not p.exists():
-                  raise SystemExit(f"Нет файла: {path}")
-              audio = AudioSegment.from_file(p).set_channels(2).set_frame_rate(44100)
-              tracks.append((audio, label))
 
-          # 8-second beat-neutral crossfades. No tempo/time-stretch is applied.
-          mix = tracks[0][0]
-          for audio, label in tracks[1:]:
+          tracks = []
+          for path in files:
+              if not Path(path).is_file():
+                  raise SystemExit(f"Source file not found: {path}")
+              audio = AudioSegment.from_file(path).set_channels(2).set_frame_rate(44100)
+              tracks.append(audio)
+
+          # Crossfades only; no time-stretch or BPM conversion.
+          mix = tracks[0]
+          for audio in tracks[1:]:
               overlap = min(8000, len(mix)//4, len(audio)//4)
-              if overlap < 1000:
-                  mix += audio
-              else:
-                  mix = mix.append(audio, crossfade=overlap)
+              mix = mix.append(audio, crossfade=overlap) if overlap >= 1000 else mix + audio
+
           mix.export("output/dj-mashup.mp3", format="mp3", bitrate="320k")
-          print("Created output/dj-mashup.mp3")
+          print(f"Output duration: {len(mix)/1000:.1f} seconds")
           PY
           python3 /tmp/mix.py
+          ffprobe -v error -show_entries format=duration,size -of default=noprint_wrappers=1 output/dj-mashup.mp3
 
       - name: Upload finished mix
         uses: actions/upload-artifact@v4
