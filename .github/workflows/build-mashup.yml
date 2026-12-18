@@ -25,7 +25,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ffmpeg
           python -m pip install --upgrade pip
-          python -m pip install "numpy<2" "librosa==0.10.2.post1" "pydub==0.25.1" "demucs==4.0.1" "torchcodec==0.8.0"
+          # Pin a mutually compatible CPU Torch/Torchaudio pair. The latest
+          # TorchCodec binary is not compatible with the runner's FFmpeg/Torch stack.
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu "torch==2.5.1+cpu" "torchaudio==2.5.1+cpu"
+          python -m pip install "numpy<2" "librosa==0.10.2.post1" "pydub==0.25.1" "demucs==4.0.1" "soundfile==0.12.1"
 
       - name: Verify source files
         run: |
