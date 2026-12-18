@@ -31,7 +31,7 @@ jobs:
       - name: Verify trending source files
         run: |
           test -s 'VILLIAN, madk1d — ДИНАСТИЯ (hitmos.fm) (1). (www.lightaudio.ru).m4a'
-          for track in 'ICEGERGERT, A-THIS 52 — Не виновен.mp3' 'Koss, ПЛУТТО — Земляк.mp3'; do
+          for track in 'icegergert-a-this-52-ne-vinoven.mp3' 'koss-amp-plutto-zemljak.mp3'; do
             if [ ! -s "$track" ]; then
               echo "::error::Missing trending track: $track"
               echo "::error::Add the original audio file obtained from an authorized source to the repository root."
@@ -44,8 +44,8 @@ jobs:
           mkdir -p separated
           python -m demucs -n htdemucs --two-stems=vocals -d cpu --shifts 1 --overlap 0.25 -o separated \
             'VILLIAN, madk1d — ДИНАСТИЯ (hitmos.fm) (1). (www.lightaudio.ru).m4a' \
-            'ICEGERGERT, A-THIS 52 — Не виновен.mp3' \
-            'Koss, ПЛУТТО — Земляк.mp3'
+            'icegergert-a-this-52-ne-vinoven.mp3' \
+            'koss-amp-plutto-zemljak.mp3'
 
       - name: Build beat-aware, EQ and vocal transitions
         run: |
@@ -60,8 +60,8 @@ jobs:
 
           TRACKS = [
               ("ДИНАСТИЯ", "VILLIAN, madk1d — ДИНАСТИЯ (hitmos.fm) (1). (www.lightaudio.ru).m4a"),
-              ("Не виновен — ICEGERGERT, A-THIS 52", "ICEGERGERT, A-THIS 52 — Не виновен.mp3"),
-              ("Земляк — Koss, ПЛУТТО", "Koss, ПЛУТТО — Земляк.mp3"),
+              ("Не виновен — ICEGERGERT, A-THIS 52", "icegergert-a-this-52-ne-vinoven.mp3"),
+              ("Земляк — Koss, ПЛУТТО", "koss-amp-plutto-zemljak.mp3"),
           ]
           CLIP_MS = 30_000
           VOCAL_HANDOFF_MS = 3_200
