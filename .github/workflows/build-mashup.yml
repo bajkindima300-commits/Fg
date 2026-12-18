@@ -25,8 +25,6 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ffmpeg
           python -m pip install --upgrade pip
-          # Pin a mutually compatible CPU Torch/Torchaudio pair. The latest
-          # TorchCodec binary is not compatible with the runner's FFmpeg/Torch stack.
           python -m pip install --index-url https://download.pytorch.org/whl/cpu "torch==2.5.1+cpu" "torchaudio==2.5.1+cpu"
           python -m pip install "numpy<2" "librosa==0.10.2.post1" "pydub==0.25.1" "demucs==4.0.1" "soundfile==0.12.1"
 
@@ -37,37 +35,36 @@ jobs:
           test -s 'VILLIAN, madk1d — ДИНАСТИЯ (hitmos.fm) (1). (www.lightaudio.ru).m4a'
           test -s 'ruki-vverkh-kroshka-moya_(tuthit.org).mp3'
 
-      - name: Separate vocals and build vocal-aware DJ transitions
+      - name: Build beat-aware, EQ and vocal transitions
         run: |
           mkdir -p output
           python - <<'PY'
           from pathlib import Path
-          import subprocess
+          import json, subprocess
           import numpy as np
           import librosa
           from pydub import AudioSegment
+          from pydub.effects import high_pass_filter, normalize, compress_dynamic_range
 
           TRACKS = [
-              ("Новогодняя — старт с припева", "diskoteka-avarija-novogodnjaja.mp3"),
+              ("ДИНАСТИЯ", "VILLIAN, madk1d — ДИНАСТИЯ (hitmos.fm) (1). (www.lightaudio.ru).m4a"),
               ("Нас не догонят", "tatu-nas-ne-dogonjat.mp3"),
-              ("Династия", "VILLIAN, madk1d — ДИНАСТИЯ (hitmos.fm) (1). (www.lightaudio.ru).m4a"),
               ("Крошка моя", "ruki-vverkh-kroshka-moya_(tuthit.org).mp3"),
-              ("Новогодняя — финал", "diskoteka-avarija-novogodnjaja.mp3"),
+              ("Новогодняя — финальный кандидат", "diskoteka-avarija-novogodnjaja.mp3"),
           ]
           CLIP_MS = 30_000
-          TRANSITIONS_MS = [5000, 6000, 4000, 7000]
-          VOCAL_HANDOFF_MS = 2500
+          VOCAL_HANDOFF_MS = 1_500
           MODEL_DIR = Path("separated/htdemucs")
+          KEY_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
 
-          unique_sources = list(dict.fromkeys(path for _, path in TRACKS))
-          for source in unique_sources:
-              print(f"Separating stems: {source}")
-              subprocess.run([
-                  "python", "-m", "demucs", "-n", "htdemucs",
-                  "--two-stems=vocals", "-d", "cpu",
-                  "--shifts", "1", "--overlap", "0.25",
-                  "-o", "separated", source
-              ], check=True)
+          def audio_metrics(source):
+              y, sr = librosa.load(source, sr=11025, mono=True)
+              tempo, beats = librosa.beat.beat_track(y=y, sr=sr, units="frames")
+              bpm = float(np.atleast_1d(tempo)[0])
+              chroma = librosa.feature.chroma_stft(y=y, sr=sr)
+              key = KEY_NAMES[int(np.argmax(chroma.mean(axis=1)))]
+              beat_times = librosa.frames_to_time(beats, sr=sr)
+              return bpm, key, beat_times
 
           def stems_for(source):
               folder = MODEL_DIR / Path(source).stem
@@ -77,68 +74,119 @@ jobs:
                   raise RuntimeError(f"Demucs stems missing for {source}: {folder}")
               return vocal_path, instrumental_path
 
-          def choose_chorus_start(source, vocal_path):
-              # Score actual separated-vocal energy only; ignore harmonic similarity.
+          def choose_chorus_start(source, vocal_path, beat_times):
               vocal, sr = librosa.load(str(vocal_path), sr=11025, mono=True)
               duration = len(vocal) / sr
               if duration < 30:
                   raise RuntimeError(f"{source} is shorter than 30 seconds")
               hop = 2764
               rms = librosa.feature.rms(y=vocal, frame_length=4096, hop_length=hop)[0]
-              times = librosa.frames_to_time(np.arange(len(rms)), sr=sr, hop_length=hop)
+              times = librosa.frames_to_time(np.arange(len(rms)), sr=sr)
               active_threshold = max(float(np.percentile(rms, 55)) * 1.25, float(rms.max()) * 0.10)
-              best_start, best_score = 0.0, -1.0
-
-              # Evaluate bar-aligned windows so the edit starts on a musical phrase.
-              full, _ = librosa.load(source, sr=11025, mono=True)
-              tempo, beat_frames = librosa.beat.beat_track(y=full, sr=11025, units="frames")
-              beat_times = librosa.frames_to_time(beat_frames, sr=11025)
-              bar_starts = beat_times[::4]
               candidates = [0.0]
-              candidates.extend(float(t) for t in bar_starts if 0 <= t <= duration - 30)
-              candidates = sorted(set(round(t, 2) for t in candidates))
-
-              for start in candidates:
-                  mask = (times >= start) & (times < start + 30)
-                  values = rms[mask]
+              candidates.extend(float(t) for t in beat_times[::4] if 0 <= t <= duration - 30)
+              best_start, best_score = 0.0, -1.0
+              for start in sorted(set(round(t, 2) for t in candidates)):
+                  values = rms[(times >= start) & (times < start + 30)]
                   if len(values) < 20:
                       continue
                   active_ratio = float(np.mean(values > active_threshold))
                   mean_energy = float(np.mean(values))
-                  # Favor sustained, clearly audible singing rather than a loud isolated syllable.
                   score = mean_energy * (0.65 + 0.70 * active_ratio)
                   if score > best_score:
                       best_start, best_score = start, score
+              print(f"  chorus window: {source} at {best_start:.2f}s (vocal score {best_score:.5f})")
+              return int(best_start * 1000)
 
-              print(f"  {source}: vocal-led section starts at {best_start:.2f}s; vocal score={best_score:.5f}; detected tempo={float(np.atleast_1d(tempo)[0]):.1f} BPM")
-              return best_start
+          def sweep_in(segment, duration_ms):
+              head, rest = segment[:duration_ms], segment[duration_ms:]
+              quarter = max(1, duration_ms // 4)
+              settings = [(260, -9), (180, -6), (100, -3), (45, 0)]
+              pieces = []
+              for i, (cutoff, gain) in enumerate(settings):
+                  start = i * quarter
+                  end = duration_ms if i == 3 else min(duration_ms, (i + 1) * quarter)
+                  part = high_pass_filter(head[start:end], cutoff) + gain
+                  if i == 0:
+                      part = part.fade_in(min(220, len(part)))
+                  if i == 3:
+                      part = part.fade_in(min(180, len(part)))
+                  pieces.append(part)
+              return pieces[0] + pieces[1] + pieces[2] + pieces[3] + rest
+
+          def bass_swap_out(segment, duration_ms):
+              body, tail = segment[:-duration_ms], segment[-duration_ms:]
+              quarter = max(1, duration_ms // 4)
+              settings = [(45, 0), (85, -1), (145, -3), (220, -7)]
+              pieces = []
+              for i, (cutoff, gain) in enumerate(settings):
+                  start = i * quarter
+                  end = duration_ms if i == 3 else min(duration_ms, (i + 1) * quarter)
+                  part = high_pass_filter(tail[start:end], cutoff) + gain
+                  if i == 3:
+                      part = part.fade_out(len(part))
+                  pieces.append(part)
+              return body + pieces[0] + pieces[1] + pieces[2] + pieces[3]
+
+          def echo_out(vocal, duration_ms):
+              if len(vocal) <= duration_ms:
+                  return vocal.fade_out(len(vocal))
+              body, tail = vocal[:-duration_ms], vocal[-duration_ms:].fade_out(duration_ms)
+              echo_source = vocal[-220:]
+              for delay, gain in [(0, -5), (240, -9), (480, -13), (720, -17), (960, -21)]:
+                  if delay + len(echo_source) <= len(tail):
+                      tail = tail.overlay(echo_source.apply_gain(gain).fade_out(220), position=delay)
+              return body + tail.fade_out(120)
 
           cache = {}
+          metrics = {}
           starts = {}
           for label, source in TRACKS:
-              if source not in cache:
-                  vocal_path, instrumental_path = stems_for(source)
-                  start_sec = choose_chorus_start(source, vocal_path)
-                  start_ms = int(start_sec * 1000)
-                  vocal = AudioSegment.from_file(vocal_path).set_channels(2).set_frame_rate(44100)
-                  instrumental = AudioSegment.from_file(instrumental_path).set_channels(2).set_frame_rate(44100)
-                  max_start = min(len(vocal), len(instrumental)) - CLIP_MS
-                  if max_start < 0:
-                      raise RuntimeError(f"Separated stems are shorter than 30 seconds: {source}")
-                  start_ms = min(start_ms, max_start)
-                  cache[source] = (
-                      vocal[start_ms:start_ms + CLIP_MS] - 1.5,
-                      instrumental[start_ms:start_ms + CLIP_MS] - 2.5,
-                  )
-                  starts[source] = start_ms
-              print(f"{label}: selected source offset {starts[source]/1000:.2f}s")
+              if source in cache:
+                  continue
+              print(f"Analyzing {label}: {source}")
+              bpm, key, beat_times = audio_metrics(source)
+              metrics[source] = {"bpm": round(bpm, 1), "dominant_chroma": key}
+              print(f"  detected tempo={bpm:.1f} BPM, dominant chroma={key}")
+              vocal_path, instrumental_path = stems_for(source)
+              start_ms = choose_chorus_start(source, vocal_path, beat_times)
+              vocal = AudioSegment.from_file(vocal_path).set_channels(2).set_frame_rate(44100)
+              instrumental = AudioSegment.from_file(instrumental_path).set_channels(2).set_frame_rate(44100)
+              max_start = min(len(vocal), len(instrumental)) - CLIP_MS
+              if max_start < 0:
+                  raise RuntimeError(f"Separated stems are shorter than 30 seconds: {source}")
+              start_ms = min(start_ms, max_start)
+              cache[source] = (
+                  vocal[start_ms:start_ms + CLIP_MS] - 1.5,
+                  instrumental[start_ms:start_ms + CLIP_MS] - 2.5,
+              )
+              starts[source] = round(start_ms / 1000, 2)
 
-          # Place each next instrumental under the outgoing vocal. The new vocal enters
-          # only near the end of the overlap, then both vocals crossfade for 2.5 seconds.
+          overlaps = []
+          transition_report = []
+          for i in range(len(TRACKS) - 1):
+              current = TRACKS[i][1]
+              following = TRACKS[i + 1][1]
+              bpm_a = metrics[current]["bpm"]
+              bpm_b = metrics[following]["bpm"]
+              ratio = bpm_b / max(bpm_a, 1)
+              distance = min(abs(ratio - 1), abs(ratio - 2), abs(ratio - 0.5))
+              if distance <= 0.08:
+                  overlap = int(np.clip(8 * 60_000 / bpm_a, 3_000, 8_000))
+                  mode = "two-bar EQ/bass swap"
+              else:
+                  overlap = 3_500
+                  mode = "short echo/drop; original BPM preserved"
+              overlaps.append(overlap)
+              transition_report.append({
+                  "from": TRACKS[i][0], "to": TRACKS[i + 1][0],
+                  "from_bpm": bpm_a, "to_bpm": bpm_b,
+                  "overlap_ms": overlap, "mode": mode
+              })
+
           positions = [0]
-          for i, overlap in enumerate(TRANSITIONS_MS):
+          for i, overlap in enumerate(overlaps):
               positions.append(positions[-1] + CLIP_MS - overlap)
-
           total_ms = positions[-1] + CLIP_MS
           mix = AudioSegment.silent(duration=total_ms, frame_rate=44100).set_channels(2)
 
@@ -146,37 +194,45 @@ jobs:
               vocal, instrumental = cache[source]
               pos = positions[i]
               if i > 0:
-                  incoming_overlap = TRANSITIONS_MS[i - 1]
-                  instrumental = instrumental.fade_in(incoming_overlap)
-                  vocal_offset = incoming_overlap - VOCAL_HANDOFF_MS
-                  vocal = vocal[vocal_offset:]
+                  instrumental = sweep_in(instrumental, overlaps[i - 1])
                   vocal = vocal.fade_in(VOCAL_HANDOFF_MS)
-                  vocal_pos = pos + vocal_offset
+                  vocal_pos = pos + overlaps[i - 1] - VOCAL_HANDOFF_MS
               else:
                   vocal_pos = pos
-
               if i < len(TRACKS) - 1:
-                  outgoing_overlap = TRANSITIONS_MS[i]
-                  instrumental = instrumental.fade_out(outgoing_overlap)
-                  vocal = vocal.fade_out(VOCAL_HANDOFF_MS)
-
+                  instrumental = bass_swap_out(instrumental, overlaps[i])
+                  vocal = echo_out(vocal, VOCAL_HANDOFF_MS)
               mix = mix.overlay(instrumental, position=pos)
               mix = mix.overlay(vocal, position=vocal_pos)
-              print(f"Layer {i+1}: {label}; timeline={pos/1000:.2f}s")
+              print(f"Layer {i+1}: {label}; start={starts[source]:.2f}s; timeline={pos/1000:.2f}s")
 
-          mix = mix.fade_in(250).fade_out(1200)
-          out = "output/dj-mashup-short.mp3"
-          mix.export(out, format="mp3", bitrate="320k")
-          print(f"Final duration: {len(mix)/1000:.1f}s")
-          print("Vocal handoff: 2.5s; incoming instrumental leads each vocal entrance.")
+          mix = compress_dynamic_range(mix, threshold=-18.0, ratio=2.5, attack=8, release=120)
+          mix = normalize(mix, headroom=1.0).fade_in(250).fade_out(1_200)
+          mp3_path = "output/dj-mashup-final.mp3"
+          wav_path = "output/dj-mashup-final.wav"
+          mix.export(mp3_path, format="mp3", bitrate="320k")
+          mix.export(wav_path, format="wav")
+          report = {
+              "duration_sec": round(len(mix) / 1000, 2),
+              "tracks": [{"title": title, "file": source, "start_sec": starts[source], **metrics[source]} for title, source in TRACKS],
+              "transitions": transition_report,
+              "mastering": "moderate compression, peak normalization to -1 dBFS"
+          }
+          Path("output/mix-report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2))
+          print(json.dumps(report, ensure_ascii=False, indent=2))
           PY
-          ffprobe -v error -show_entries format=duration,size -of default=noprint_wrappers=1 output/dj-mashup-short.mp3
-          test -s output/dj-mashup-short.mp3
+          ffprobe -v error -show_entries format=duration,size -of default=noprint_wrappers=1 output/dj-mashup-final.mp3
+          ffprobe -v error -show_entries format=duration,size -of default=noprint_wrappers=1 output/dj-mashup-final.wav
+          test -s output/dj-mashup-final.mp3
+          test -s output/dj-mashup-final.wav
 
       - name: Upload finished mix
         uses: actions/upload-artifact@v4
         with:
-          name: dj-mashup-vocal-transitions
-          path: output/dj-mashup-short.mp3
+          name: dj-mashup-final-mp3-and-wav
+          path: |
+            output/dj-mashup-final.mp3
+            output/dj-mashup-final.wav
+            output/mix-report.json
           if-no-files-found: error
           retention-days: 7
