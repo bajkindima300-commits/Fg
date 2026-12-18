@@ -15,11 +15,18 @@ jobs:
       - name: Checkout audio files
         uses: actions/checkout@v4
 
+      - name: Set up compatible Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
       - name: Install audio tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg python3-pip
-          python3 -m pip install --break-system-packages pydub
+          sudo apt-get install -y ffmpeg
+          python -m pip install --upgrade pip
+          python -m pip install "pydub==0.25.1"
 
       - name: Verify all source files
         run: |
@@ -60,7 +67,7 @@ jobs:
           mix.export("output/dj-mashup.mp3", format="mp3", bitrate="320k")
           print(f"Output duration: {len(mix)/1000:.1f} seconds")
           PY
-          python3 /tmp/mix.py
+          python /tmp/mix.py
           ffprobe -v error -show_entries format=duration,size -of default=noprint_wrappers=1 output/dj-mashup.mp3
 
       - name: Upload finished mix
