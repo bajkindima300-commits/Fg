@@ -61,4 +61,4 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add reference-analysis/
           git commit -m "Analyze all DJ reference videos and TikTok"
-          git push origin HEAD:refs/heads/dj-reference-analysis
+          git push --force origin HEAD:refs/heads/dj-reference-analysis
