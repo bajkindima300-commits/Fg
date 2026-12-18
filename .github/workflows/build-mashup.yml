@@ -35,6 +35,15 @@ jobs:
           test -s 'VILLIAN, madk1d — ДИНАСТИЯ (hitmos.fm) (1). (www.lightaudio.ru).m4a'
           test -s 'ruki-vverkh-kroshka-moya_(tuthit.org).mp3'
 
+      - name: Separate vocals and instrumentals
+        run: |
+          mkdir -p separated
+          python -m demucs -n htdemucs --two-stems=vocals -d cpu --shifts 1 --overlap 0.25 -o separated \
+            'VILLIAN, madk1d — ДИНАСТИЯ (hitmos.fm) (1). (www.lightaudio.ru).m4a' \
+            'tatu-nas-ne-dogonjat.mp3' \
+            'ruki-vverkh-kroshka-moya_(tuthit.org).mp3' \
+            'diskoteka-avarija-novogodnjaja.mp3'
+
       - name: Build beat-aware, EQ and vocal transitions
         run: |
           mkdir -p output
