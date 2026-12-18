@@ -1,0 +1,28 @@
+name: Analyze DJ reference videos
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  analyze:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract visual contact sheets
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          mkdir -p reference-analysis
+          ffmpeg -y -i 'GTok-6EB7B7A2-A9EF-4356-BAFC-63124ECFE7AA.mp4' -vf "fps=1/2,scale=360:-1,tile=4x3" -frames:v 1 reference-analysis/video1-contact.jpg
+          ffmpeg -y -i 'GTok-B28CF8AB-149C-4DF5-AB6B-00E220A1F118.mp4' -vf "fps=1/2,scale=360:-1,tile=4x3" -frames:v 1 reference-analysis/video2-contact.jpg
+          ffprobe -v error -show_entries format=duration -of default=nw=1 'GTok-6EB7B7A2-A9EF-4356-BAFC-63124ECFE7AA.mp4' > reference-analysis/video1-duration.txt
+          ffprobe -v error -show_entries format=duration -of default=nw=1 'GTok-B28CF8AB-149C-4DF5-AB6B-00E220A1F118.mp4' > reference-analysis/video2-duration.txt
+      - name: Publish temporary contact sheets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add reference-analysis/
+          git commit -m "Add temporary DJ reference contact sheets"
+          git push
