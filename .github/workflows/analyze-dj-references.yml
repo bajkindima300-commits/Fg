@@ -11,21 +11,54 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
-      - name: Extract visual contact sheets
+      - name: Install analysis tools
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg
+          python -m pip install --upgrade pip
+          pip install "numpy<2" librosa soundfile
+          pip install yt-dlp
+      - name: Download TikTok reference when accessible
+        continue-on-error: true
+        run: |
           mkdir -p reference-analysis
-          ffmpeg -y -i 'GTok-6EB7B7A2-A9EF-4356-BAFC-63124ECFE7AA.mp4' -vf "fps=1/2,scale=360:-1,tile=4x3" -frames:v 1 reference-analysis/video1-contact.jpg
-          ffmpeg -y -i 'GTok-B28CF8AB-149C-4DF5-AB6B-00E220A1F118.mp4' -vf "fps=1/2,scale=360:-1,tile=4x3" -frames:v 1 reference-analysis/video2-contact.jpg
-          ffprobe -v error -show_entries format=duration -of default=nw=1 'GTok-6EB7B7A2-A9EF-4356-BAFC-63124ECFE7AA.mp4' > reference-analysis/video1-duration.txt
-          ffprobe -v error -show_entries format=duration -of default=nw=1 'GTok-B28CF8AB-149C-4DF5-AB6B-00E220A1F118.mp4' > reference-analysis/video2-duration.txt
-      - name: Publish temporary contact sheets
+          yt-dlp --no-warnings --no-playlist -f "bv*+ba/b" --merge-output-format mp4 \
+            -o 'reference-analysis/tiktok-reference.%(ext)s' \
+            'https://www.tiktok.com/t/ZT5q57tDV/' || echo "TikTok download unavailable; repository videos will still be analyzed."
+      - name: Extract every repository video and analyze audio
+        run: |
+          mkdir -p reference-analysis/frames reference-analysis/audio
+          shopt -s nullglob
+          for video in *.mp4 reference-analysis/tiktok-reference.mp4; do
+            [ -f "$video" ] || continue
+            base="$(basename "$video" .mp4)"
+            safe="$(printf '%s' "$base" | tr ' /' '__')"
+            echo "Processing $video"
+            ffprobe -v error -show_entries format=duration -of default=nw=1 "$video" > "reference-analysis/${safe}-duration.txt"
+            ffmpeg -y -i "$video" -vf "fps=1/1,scale=360:-1,tile=4x4" -frames:v 1 "reference-analysis/frames/${safe}-contact.jpg"
+            ffmpeg -y -i "$video" -vn -ac 2 -ar 44100 -b:a 192k "reference-analysis/audio/${safe}.mp3"
+          done
+          python - <<'PY'
+          import glob, os, json
+          import numpy as np
+          import librosa
+          rows=[]
+          for path in sorted(glob.glob("reference-analysis/audio/*.mp3")):
+              y,sr=librosa.load(path,sr=22050,mono=True)
+              tempo,_=librosa.beat.beat_track(y=y,sr=sr)
+              chroma=librosa.feature.chroma_stft(y=y,sr=sr)
+              names=["C","C#","D","D#","E","F","F#","G","G#","A","A#","B"]
+              key=names[int(np.argmax(chroma.mean(axis=1)))]
+              rows.append({"file":os.path.basename(path),"duration_sec":round(len(y)/sr,2),"estimated_bpm":round(float(np.asarray(tempo).reshape(-1)[0]),1),"dominant_chroma":key})
+          with open("reference-analysis/audio-analysis.json","w") as f: json.dump(rows,f,ensure_ascii=False,indent=2)
+          print(json.dumps(rows,ensure_ascii=False,indent=2))
+          PY
+      - name: Publish analysis on separate branch
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add reference-analysis/
-          git commit -m "Add temporary DJ reference contact sheets"
+          git commit -m "Analyze all DJ reference videos and TikTok"
           git push origin HEAD:refs/heads/dj-reference-analysis
