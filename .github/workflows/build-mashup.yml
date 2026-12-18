@@ -26,7 +26,19 @@ jobs:
           sudo apt-get install -y ffmpeg
           python -m pip install --upgrade pip
           python -m pip install --index-url https://download.pytorch.org/whl/cpu "torch==2.5.1+cpu" "torchaudio==2.5.1+cpu"
-          python -m pip install "numpy<2" "librosa==0.10.2.post1" "pydub==0.25.1" "demucs==4.0.1" "soundfile==0.12.1"
+          python -m pip install "numpy<2" "librosa==0.10.2.post1" "pydub==0.25.1" "demucs==4.0.1" "soundfile==0.12.1" "yt-dlp"
+
+      - name: Download selected Creative Commons track
+        continue-on-error: true
+        run: |
+          if yt-dlp --no-playlist -x --audio-format wav --audio-quality 0 \
+            -o 'JMHBM - Encryption.%(ext)s' \
+            'https://freemusicarchive.org/music/beat-mekanik/single/encryption/'; then
+            test -s 'JMHBM - Encryption.wav'
+            echo "Downloaded JMHBM - Encryption (CC BY 4.0)."
+          else
+            echo "::warning::FMA download failed; continuing with the Dynasty and available source tracks."
+          fi
 
       - name: Verify source files
         run: |
@@ -37,10 +49,15 @@ jobs:
       - name: Separate vocals and instrumentals
         run: |
           mkdir -p separated
-          python -m demucs -n htdemucs --two-stems=vocals -d cpu --shifts 1 --overlap 0.25 -o separated \
-            'VILLIAN, madk1d — ДИНАСТИЯ (hitmos.fm) (1). (www.lightaudio.ru).m4a' \
-            'tatu-nas-ne-dogonjat.mp3' \
-            'ruki-vverkh-kroshka-moya_(tuthit.org).mp3' \
+          SOURCES=(
+            'VILLIAN, madk1d — ДИНАСТИЯ (hitmos.fm) (1). (www.lightaudio.ru).m4a'
+            'tatu-nas-ne-dogonjat.mp3'
+            'ruki-vverkh-kroshka-moya_(tuthit.org).mp3'
+          )
+          if [ -s 'JMHBM - Encryption.wav' ]; then
+            SOURCES+=('JMHBM - Encryption.wav')
+          fi
+          python -m demucs -n htdemucs --two-stems=vocals -d cpu --shifts 1 --overlap 0.25 -o separated "${SOURCES[@]}"
 
       - name: Build beat-aware, EQ and vocal transitions
         run: |
@@ -58,6 +75,12 @@ jobs:
               ("Нас не догонят", "tatu-nas-ne-dogonjat.mp3"),
               ("Крошка моя", "ruki-vverkh-kroshka-moya_(tuthit.org).mp3"),
           ]
+          FMA_TRACK = "JMHBM - Encryption.wav"
+          if Path(FMA_TRACK).is_file():
+              TRACKS.insert(1, ("Encryption — JMHBM", FMA_TRACK))
+              print("Including licensed FMA instrumental: JMHBM — Encryption (125 BPM, F minor, CC BY 4.0)")
+          else:
+              print("FMA track unavailable; building without it.")
           CLIP_MS = 30_000
           VOCAL_HANDOFF_MS = 3_200
           MODEL_DIR = Path("separated/htdemucs")
