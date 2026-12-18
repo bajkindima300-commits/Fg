@@ -1,5 +1,8 @@
 name: Analyze DJ reference videos
 on:
+  push:
+    paths:
+      - '.github/workflows/analyze-dj-references.yml'
   workflow_dispatch:
 permissions:
   contents: write
