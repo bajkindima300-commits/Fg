@@ -30,7 +30,6 @@ jobs:
 
       - name: Verify source files
         run: |
-          test -s 'diskoteka-avarija-novogodnjaja.mp3'
           test -s 'tatu-nas-ne-dogonjat.mp3'
           test -s 'VILLIAN, madk1d — ДИНАСТИЯ (hitmos.fm) (1). (www.lightaudio.ru).m4a'
           test -s 'ruki-vverkh-kroshka-moya_(tuthit.org).mp3'
@@ -42,7 +41,6 @@ jobs:
             'VILLIAN, madk1d — ДИНАСТИЯ (hitmos.fm) (1). (www.lightaudio.ru).m4a' \
             'tatu-nas-ne-dogonjat.mp3' \
             'ruki-vverkh-kroshka-moya_(tuthit.org).mp3' \
-            'diskoteka-avarija-novogodnjaja.mp3'
 
       - name: Build beat-aware, EQ and vocal transitions
         run: |
@@ -59,10 +57,9 @@ jobs:
               ("ДИНАСТИЯ", "VILLIAN, madk1d — ДИНАСТИЯ (hitmos.fm) (1). (www.lightaudio.ru).m4a"),
               ("Нас не догонят", "tatu-nas-ne-dogonjat.mp3"),
               ("Крошка моя", "ruki-vverkh-kroshka-moya_(tuthit.org).mp3"),
-              ("Новогодняя — финальный кандидат", "diskoteka-avarija-novogodnjaja.mp3"),
           ]
           CLIP_MS = 30_000
-          VOCAL_HANDOFF_MS = 1_500
+          VOCAL_HANDOFF_MS = 3_200
           MODEL_DIR = Path("separated/htdemucs")
           KEY_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
 
@@ -76,12 +73,20 @@ jobs:
               return bpm, key, beat_times
 
           def stems_for(source):
-              folder = MODEL_DIR / Path(source).stem
-              vocal_path = folder / "vocals.wav"
-              instrumental_path = folder / "no_vocals.wav"
-              if not vocal_path.is_file() or not instrumental_path.is_file():
-                  raise RuntimeError(f"Demucs stems missing for {source}: {folder}")
-              return vocal_path, instrumental_path
+              expected = Path(source).stem.casefold()
+              matches = []
+              for vocal_path in MODEL_DIR.rglob("vocals.wav"):
+                  folder_name = vocal_path.parent.name.casefold()
+                  if folder_name == expected or folder_name in expected or expected in folder_name:
+                      instrumental_path = vocal_path.parent / "no_vocals.wav"
+                      if instrumental_path.is_file():
+                          matches.append((vocal_path, instrumental_path))
+              if len(matches) == 1:
+                  return matches[0]
+              if not matches:
+                  discovered = [str(p.parent) for p in MODEL_DIR.rglob("vocals.wav")]
+                  raise RuntimeError(f"Demucs stems missing for {source}; found folders: {discovered}")
+              raise RuntimeError(f"Ambiguous Demucs stems for {source}: {[str(x[0].parent) for x in matches]}")
 
           def choose_chorus_start(source, vocal_path, beat_times):
               vocal, sr = librosa.load(str(vocal_path), sr=11025, mono=True)
@@ -140,12 +145,16 @@ jobs:
           def echo_out(vocal, duration_ms):
               if len(vocal) <= duration_ms:
                   return vocal.fade_out(len(vocal))
-              body, tail = vocal[:-duration_ms], vocal[-duration_ms:].fade_out(duration_ms)
-              echo_source = vocal[-220:]
-              for delay, gain in [(0, -5), (240, -9), (480, -13), (720, -17), (960, -21)]:
-                  if delay + len(echo_source) <= len(tail):
-                      tail = tail.overlay(echo_source.apply_gain(gain).fade_out(220), position=delay)
-              return body + tail.fade_out(120)
+              body = vocal[:-duration_ms]
+              tail = vocal[-duration_ms:]
+              # Clear the lead vocal quickly; keep only quiet, rhythmically spaced echoes.
+              lead = tail.fade_out(min(650, duration_ms))
+              echo_source = vocal[-360:]
+              for delay, gain in [(320, -7), (680, -12), (1040, -17), (1400, -22)]:
+                  if delay + len(echo_source) <= duration_ms:
+                      tap = echo_source.apply_gain(gain).fade_out(len(echo_source))
+                      lead = lead.overlay(tap, position=delay)
+              return body + lead.fade_out(250)
 
           cache = {}
           metrics = {}
@@ -204,8 +213,9 @@ jobs:
               pos = positions[i]
               if i > 0:
                   instrumental = sweep_in(instrumental, overlaps[i - 1])
-                  vocal = vocal.fade_in(VOCAL_HANDOFF_MS)
-                  vocal_pos = pos + overlaps[i - 1] - VOCAL_HANDOFF_MS
+                  # New lead vocal enters on the drop, not on top of the outgoing lyric.
+                  vocal = vocal.fade_in(700)
+                  vocal_pos = pos + overlaps[i - 1]
               else:
                   vocal_pos = pos
               if i < len(TRACKS) - 1:
