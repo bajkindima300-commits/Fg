@@ -26,7 +26,7 @@ jobs:
           sudo apt-get install -y ffmpeg
           python -m pip install --upgrade pip
           python -m pip install --index-url https://download.pytorch.org/whl/cpu "torch==2.5.1+cpu" "torchaudio==2.5.1+cpu"
-          python -m pip install "numpy<2" "librosa==0.10.2.post1" "pydub==0.25.1" "demucs==4.0.1" "soundfile==0.12.1"
+          python -m pip install "numpy<2" "librosa==0.10.2.post1" "pydub==0.25.1" "demucs==4.0.1" "soundfile==0.12.1" "faster-whisper==1.1.1"
 
       - name: Verify trending source files
         run: |
@@ -90,6 +90,25 @@ jobs:
                   discovered = [str(p.parent) for p in MODEL_DIR.rglob("vocals.wav")]
                   raise RuntimeError(f"Demucs stems missing for {source}; found folders: {discovered}")
               raise RuntimeError(f"Ambiguous Demucs stems for {source}: {[str(x[0].parent) for x in matches]}")
+
+          def choose_lyric_cue_start(source, vocal_path, beat_times):
+              # Locate the requested Russian lyric in the separated vocal stem,
+              # then snap to the closest preceding beat to preserve the phrase.
+              from faster_whisper import WhisperModel
+              model = WhisperModel("small", device="cpu", compute_type="int8")
+              segments, _ = model.transcribe(str(vocal_path), language="ru", beam_size=3, vad_filter=True)
+              target_words = ["девочка", "ты", "просто", "космос"]
+              for segment in segments:
+                  normalized = "".join(ch.lower() if ch.isalnum() or ch.isspace() else " " for ch in segment.text)
+                  words = normalized.split()
+                  for i in range(max(0, len(words) - len(target_words) + 1)):
+                      if words[i:i + len(target_words)] == target_words:
+                          cue_time = float(segment.start)
+                          preceding = beat_times[beat_times <= cue_time]
+                          start = float(preceding[-1]) if len(preceding) else cue_time
+                          print(f"  lyric cue found at {cue_time:.2f}s; beat-aligned start {start:.2f}s")
+                          return int(start * 1000)
+              raise RuntimeError(f"Required lyric cue not found in {source}: {' '.join(target_words)}")
 
           def choose_chorus_start(source, vocal_path, beat_times):
               vocal, sr = librosa.load(str(vocal_path), sr=11025, mono=True)
@@ -170,7 +189,10 @@ jobs:
               metrics[source] = {"bpm": round(bpm, 1), "dominant_chroma": key}
               print(f"  detected tempo={bpm:.1f} BPM, dominant chroma={key}")
               vocal_path, instrumental_path = stems_for(source)
-              start_ms = choose_chorus_start(source, vocal_path, beat_times)
+              if source == "weeka-mezhdunarodnaya.mp3":
+                  start_ms = choose_lyric_cue_start(source, vocal_path, beat_times)
+              else:
+                  start_ms = choose_chorus_start(source, vocal_path, beat_times)
               vocal = AudioSegment.from_file(vocal_path).set_channels(2).set_frame_rate(44100)
               instrumental = AudioSegment.from_file(instrumental_path).set_channels(2).set_frame_rate(44100)
               max_start = min(len(vocal), len(instrumental)) - CLIP_MS
