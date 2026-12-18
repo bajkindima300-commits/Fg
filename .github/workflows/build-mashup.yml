@@ -96,18 +96,21 @@ jobs:
               # then snap to the closest preceding beat to preserve the phrase.
               from faster_whisper import WhisperModel
               model = WhisperModel("small", device="cpu", compute_type="int8")
-              segments, _ = model.transcribe(str(vocal_path), language="ru", beam_size=3, vad_filter=True)
+              segments, _ = model.transcribe(str(vocal_path), language="ru", beam_size=3, vad_filter=True, word_timestamps=True)
               target_words = ["девочка", "ты", "просто", "космос"]
+              timed_words = []
               for segment in segments:
-                  normalized = "".join(ch.lower() if ch.isalnum() or ch.isspace() else " " for ch in segment.text)
-                  words = normalized.split()
-                  for i in range(max(0, len(words) - len(target_words) + 1)):
-                      if words[i:i + len(target_words)] == target_words:
-                          cue_time = float(segment.start)
-                          preceding = beat_times[beat_times <= cue_time]
-                          start = float(preceding[-1]) if len(preceding) else cue_time
-                          print(f"  lyric cue found at {cue_time:.2f}s; beat-aligned start {start:.2f}s")
-                          return int(start * 1000)
+                  for word in (segment.words or []):
+                      token = "".join(ch for ch in word.word.lower() if "а" <= ch <= "я" or ch == "ё")
+                      if token:
+                          timed_words.append((token, float(word.start)))
+              for i in range(max(0, len(timed_words) - len(target_words) + 1)):
+                  if [item[0] for item in timed_words[i:i + len(target_words)]] == target_words:
+                      cue_time = timed_words[i][1]
+                      preceding = beat_times[beat_times <= cue_time]
+                      start = float(preceding[-1]) if len(preceding) else cue_time
+                      print(f"  lyric cue found at {cue_time:.2f}s; beat-aligned start {start:.2f}s")
+                      return int(start * 1000)
               raise RuntimeError(f"Required lyric cue not found in {source}: {' '.join(target_words)}")
 
           def choose_chorus_start(source, vocal_path, beat_times):
